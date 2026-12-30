@@ -51,7 +51,7 @@ workdir=$DESTINATION
 exec_start="$workdir/${BINARY} -addr 127.0.0.1:443 -cert $workdir/proxy.bundle.crt -key $workdir/proxy.key"
 
 if [ -n "$client_cert_file" ] && [ -n "$client_key_file" ]; then
-    exec_start="$exec_start -addr 127.0.0.1:443 -client-cert $workdir/$client_cert_file -client-key $workdir/$client_key_file"
+    exec_start="$exec_start -client-cert $workdir/$client_cert_file -client-key $workdir/$client_key_file"
 fi
 
 exec_start="$exec_start ${cloudurl}"
@@ -61,7 +61,8 @@ cat > /etc/systemd/system/${UNIT_NAME}.service <<EOF
 Description=rmfakecloud reverse proxy
 #StartLimitIntervalSec=600
 #StartLimitBurst=4
-After=home.mount
+Wants=network-online.target
+After=home.mount network-online.target
 
 [Service]
 Environment=HOME=/home/root
@@ -95,7 +96,7 @@ function uninstall(){
 
 function generate_certificates(){
 # thanks to  https://gist.github.com/Soarez/9688998
-
+host=$1
 cat <<EOF > csr.conf
 [ req ]
 default_bits = 2048
@@ -134,6 +135,8 @@ DNS.6 = *.internal.cloud.remarkable.com
 DNS.7 = *.tectonic.remarkable.com
 DNS.8 = *.ping.remarkable.com
 DNS.9 = *.internal.tctn.cloud.remarkable.com
+DNS.10 = *.device.cloud.remarkable.com
+DNS.11 = $host
 EOF
 
 # ca
@@ -194,6 +197,7 @@ function install_certificates(){
 }
 
 function patch_hosts(){
+    host=$1
     if  ! grep rmfake_start /etc/hosts ; then
         cat <<EOF >> /etc/hosts
 # rmfake_start
@@ -210,6 +214,8 @@ function patch_hosts(){
 127.0.0.1 dev.internal.cloud.remarkable.com
 127.0.0.1 eu.internal.tctn.cloud.remarkable.com
 127.0.0.1 webapp-prod.cloud.remarkable.engineering
+127.0.0.1 device.cloud.remarkable.com
+127.0.0.1 $host
 # rmfake_end
 EOF
     fi
@@ -232,24 +238,27 @@ function doinstall(){
     echo "Extracting embedded binary..."
     unpack
     pushd "${DESTINATION}"
-    generate_certificates
-    install_certificates
     # install proxy
     url=$1
     client_cert_file=$2
     client_key_file=$3
     if [ -z $url ]; then
         url=$(getproxy)
-
+        
         client=$(get_client_certificate)
         client_cert_file=$(echo $client | cut -d'|' -f1)
         client_key_file=$(echo $client | cut -d'|' -f2)
     fi
+
+    host=$(echo $url | sed -E 's|^[^/]*//([^/:]+).*|\1|')
     
+    generate_certificates "$host"
+    install_certificates
+
     install_proxyservice "$url" "$client_cert_file" "$client_key_file"
 
     echo "Patching /etc/hosts"
-    patch_hosts
+    patch_hosts "$host"
     echo "Stoping xochitl.."
     systemctl stop xochitl
     echo "Fixing sync status..."
